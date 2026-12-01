@@ -1,88 +1,142 @@
-// Sunpatch Acres — the numbers the whole game tunes against.
-// Seasons, crops, the watering can, pests and the market all read
-// their values from here, so balancing is one file, not ten.
+// Sunpatch Acres — shared tuning: crops, seasons, economy, layout.
+// One place holds every number the rest of the game reads, so balancing
+// the game means editing this file and nothing else.
 
-export const GRID_COLS = 5;
-export const GRID_ROWS = 4;
-export const BED_TOTAL = GRID_COLS * GRID_ROWS;
-
-export const DAYS_PER_SEASON = 7;
+export const CANVAS_W = 1280;
+export const CANVAS_H = 800;
 
 export const SEASONS = [
-  { id: 'spring', label: 'Spring', sky: '#aee3f5', lawn: '#7ec850', lawnShade: '#68b23e' },
-  { id: 'summer', label: 'Summer', sky: '#8fd8f2', lawn: '#8ed45a', lawnShade: '#76bd45' },
-  { id: 'autumn', label: 'Autumn', sky: '#f2c98f', lawn: '#b5c254', lawnShade: '#9cab45' },
-  { id: 'winter', label: 'Winter', sky: '#cfdff0', lawn: '#cfe0d8', lawnShade: '#b3ccc0' },
+  { id: 'spring', name: 'Spring', days: 10, sky: ['#cdeeb0', '#f2fbe4'], soil: '#8a5a33', leaf: '#69b455' },
+  { id: 'summer', name: 'Summer', days: 10, sky: ['#ffe9a8', '#fff6d8'], soil: '#7d4f2c', leaf: '#4e9b3f' },
+  { id: 'autumn', name: 'Autumn', days: 10, sky: ['#ffd9a0', '#ffedd0'], soil: '#6f4526', leaf: '#c97b2e' },
+  { id: 'winter', name: 'Winter', days: 10, sky: ['#dfeefc', '#f4f9ff'], soil: '#5f4128', leaf: '#7fae8e' },
 ];
 
-// growDays counts days of watered growth. thirst is the moisture a
-// crop drinks each dawn. favSeason: +50% sale price and +25% growth.
 export const CROPS = {
   turnip: {
-    id: 'turnip', label: 'Turnip', growDays: 3, thirst: 26,
-    seedCost: 4, basePrice: 11, favSeason: 'spring',
-    leaf: '#4da34d', fruit: '#f3ead8', trim: '#9b6bb5',
-    note: 'Fast and forgiving. Ready in 3 days.',
+    name: 'Turnip', days: 3, thirst: 20, seedCost: 4, base: 12, bonus: 5, fav: 'spring',
+    sprout: '#8ed081', bush: '#4e9b3f', fruit: '#f3ead8', fruitAlt: '#b678c2',
+    blurb: 'Quick and humble. Loves spring.',
   },
   tomato: {
-    id: 'tomato', label: 'Tomato', growDays: 5, thirst: 34,
-    seedCost: 7, basePrice: 22, favSeason: 'summer',
-    leaf: '#3f9142', fruit: '#e2483d', trim: '#c23327',
-    note: 'Thirsty, but the market loves them.',
+    name: 'Tomato', days: 4, thirst: 30, seedCost: 7, base: 18, bonus: 7, fav: 'summer',
+    sprout: '#7cc46a', bush: '#3f8a37', fruit: '#e23b2e', fruitAlt: '#f2762e',
+    blurb: 'Steady yielder for hot days.',
   },
   sunmelon: {
-    id: 'sunmelon', label: 'Sunmelon', growDays: 6, thirst: 30,
-    seedCost: 10, basePrice: 34, favSeason: 'summer',
-    leaf: '#57a639', fruit: '#ffd94d', trim: '#f0a832',
-    note: 'Golden melons that bask in summer.',
+    name: 'Sunmelon', days: 5, thirst: 40, seedCost: 10, base: 26, bonus: 10, fav: 'summer',
+    sprout: '#86cf75', bush: '#2f7d33', fruit: '#7fc24a', fruitAlt: '#2e6b2e',
+    blurb: 'Thirsty giant, worth the water.',
   },
   pumpkin: {
-    id: 'pumpkin', label: 'Pumpkin', growDays: 8, thirst: 24,
-    seedCost: 12, basePrice: 48, favSeason: 'autumn',
-    leaf: '#5d9c3f', fruit: '#f08a24', trim: '#cf6f14',
-    note: 'Slow giant. Autumn pays a premium.',
+    name: 'Pumpkin', days: 5, thirst: 30, seedCost: 9, base: 22, bonus: 9, fav: 'autumn',
+    sprout: '#8fce7d', bush: '#4a7d2f', fruit: '#ef7d1a', fruitAlt: '#c85a10',
+    blurb: 'Autumn gold, slow to ripen.',
   },
   frostberry: {
-    id: 'frostberry', label: 'Frostberry', growDays: 5, thirst: 22,
-    seedCost: 9, basePrice: 30, favSeason: 'winter',
-    leaf: '#4d7fa3', fruit: '#7fb2e8', trim: '#4d7fc9',
-    note: 'Berries that sweeten in the cold.',
+    name: 'Frostberry', days: 4, thirst: 20, seedCost: 12, base: 30, bonus: 12, fav: 'winter',
+    sprout: '#9fd8c9', bush: '#3d6b5e', fruit: '#4a6fd4', fruitAlt: '#8fb7ff',
+    blurb: 'Sweetest after a frost.',
   },
 };
-export const CROP_IDS = Object.keys(CROPS);
 
-// The can and the soil.
-export const CAN_MAX = 12;
-export const POUR_AMOUNT = 48;
-export const MOISTURE_TO_GROW = 30;
-export const DRY_DAYS_TO_WILT = 2;
-
-// Aphids and fertiliser.
-export const APHID_CHANCE = 0.09;
-export const APHID_KILL_DAYS = 3;
-export const SPRAY_PRICE = 1;
-export const FEED_PRICE = 3;
-export const FEED_GROWTH = 1.25;
-export const FAVOURITE_GROWTH = 1.25;
-export const FAVOURITE_PRICE = 1.5;
-
-// Starting purse and satchel.
-export const OPENING_COINS = 40;
-export const OPENING_SEEDS = { turnip: 5, tomato: 3, sunmelon: 0, pumpkin: 0, frostberry: 0 };
-
-// One harvest contract per season, in season order.
-export const CONTRACTS = [
-  { crop: 'turnip', count: 5, reward: 25 },
-  { crop: 'tomato', count: 6, reward: 45 },
-  { crop: 'pumpkin', count: 4, reward: 55 },
-  { crop: 'frostberry', count: 5, reward: 50 },
-];
+export const CROP_IDS = ['turnip', 'tomato', 'sunmelon', 'pumpkin', 'frostberry'];
 
 export const TOOLS = [
-  { id: 'plant', label: 'Plant', key: '1', hint: 'Click an empty bed to sow the chosen seed.' },
-  { id: 'water', label: 'Water', key: '2', hint: 'Click a bed to pour. Click the well to refill the can.' },
-  { id: 'harvest', label: 'Harvest', key: '3', hint: 'Click a glowing ripe crop to pick it.' },
-  { id: 'spray', label: 'Spray', key: '4', hint: 'Click a bug-eaten bed to chase the aphids off (1 coin).' },
-  { id: 'feed', label: 'Feed', key: '5', hint: 'Click a growing bed to fertilise it (3 coins, grows faster).' },
-  { id: 'shovel', label: 'Shovel', key: '6', hint: 'Click a bed to clear it back to bare soil.' },
+  { id: 'plant', key: '1', label: 'Plant', hint: 'sow selected seed' },
+  { id: 'water', key: '2', label: 'Water', hint: 'soak a bed' },
+  { id: 'harvest', key: '3', label: 'Harvest', hint: 'pick ripe crops' },
+  { id: 'spray', key: '4', label: 'Spray', hint: 'clear aphids · 1c' },
+  { id: 'feed', key: '5', label: 'Feed', hint: 'fertilise · 3c' },
+  { id: 'inspect', key: '6', label: 'Inspect', hint: 'read a bed' },
 ];
+
+export const ECONOMY = {
+  startCoins: 39,
+  startSeeds: { turnip: 5, tomato: 3, sunmelon: 2, pumpkin: 2, frostberry: 1 },
+  canMax: 12,
+  sprayCost: 1,
+  feedCost: 3,
+  plots: 20,
+  cols: 5,
+  rows: 4,
+  daysPerSeason: 10,
+  moistStart: 40,
+  moistMinGrow: 25,
+  aphidChance: 0.12,
+};
+
+export const SCORE = {
+  contractsForStar: 3,
+  coinsForStar: 200,
+};
+
+export const CONTRACTS = {
+  spring: { crop: 'turnip', count: 4, reward: 25, text: 'Harvest 4 turnips' },
+  summer: { crop: 'tomato', count: 3, reward: 30, text: 'Harvest 3 tomatoes' },
+  autumn: { crop: 'pumpkin', count: 3, reward: 35, text: 'Harvest 3 pumpkins' },
+  winter: { crop: 'frostberry', count: 3, reward: 40, text: 'Harvest 3 frostberries' },
+};
+
+export const WEATHER = {
+  sunny: { label: 'Sunny', drain: 1, grows: true, rain: false },
+  rain: { label: 'Rain', drain: 0, grows: true, rain: true },
+  heat: { label: 'Heatwave', drain: 2, grows: true, rain: false },
+  storm: { label: 'Storm', drain: 1, grows: true, rain: false },
+  frost: { label: 'Frost', drain: 1, grows: false, rain: false },
+};
+
+// Chance weights per season: [sunny, rain, heat, storm, frost].
+export const WEATHER_WEIGHTS = {
+  spring: [0.55, 0.25, 0.05, 0.07, 0.08],
+  summer: [0.58, 0.16, 0.14, 0.07, 0.05],
+  autumn: [0.55, 0.22, 0.04, 0.10, 0.09],
+  winter: [0.50, 0.18, 0.02, 0.08, 0.22],
+};
+
+export const WEATHER_KINDS = ['sunny', 'rain', 'heat', 'storm', 'frost'];
+
+// Every clickable rectangle, computed once so drawing, input and the
+// test hook all agree about where things are.
+export function layout() {
+  const beds = [];
+  const bedW = 146;
+  const bedH = 128;
+  const gap = 12;
+  const gx = 224;
+  const gy = 76;
+  for (let i = 0; i < ECONOMY.plots; i++) {
+    const col = i % ECONOMY.cols;
+    const row = Math.floor(i / ECONOMY.cols);
+    beds.push({ x: gx + col * (bedW + gap), y: gy + row * (bedH + gap), w: bedW, h: bedH });
+  }
+  const tools = TOOLS.map((t, i) => ({ ...t, x: 12, y: 102 + i * 48, w: 200, h: 42 }));
+  const satchel = CROP_IDS.map((id, i) => ({ id, x: 12, y: 422 + i * 40, w: 200, h: 36 }));
+  const forecast = [];
+  for (let i = 0; i < 7; i++) forecast.push({ x: 1012, y: 158 + i * 34, w: 256, h: 30 });
+  return {
+    hud: { x: 0, y: 0, w: 1280, h: 64 },
+    toolsTitle: { x: 12, y: 76, w: 200, h: 22 },
+    tools,
+    satchelTitle: { x: 12, y: 396, w: 200, h: 22 },
+    satchel,
+    basketBox: { x: 12, y: 630, w: 200, h: 70 },
+    sellBtn: { x: 12, y: 708, w: 200, h: 40 },
+    garden: { x: gx, y: gy, w: 5 * bedW + 4 * gap, h: 4 * bedH + 3 * gap },
+    beds,
+    strip: { x: 224, y: 636, w: 778, h: 148 },
+    gardenerZone: { x: 224, y: 636, w: 300, h: 148 },
+    hintsZone: { x: 532, y: 636, w: 470, h: 148 },
+    weatherTitle: { x: 1012, y: 76, w: 256, h: 22 },
+    todayBox: { x: 1012, y: 100, w: 256, h: 50 },
+    forecast,
+    contractBox: { x: 1012, y: 404, w: 256, h: 96 },
+    wellBtn: { x: 1012, y: 512, w: 256, h: 44 },
+    endDayBtn: { x: 1012, y: 568, w: 256, h: 44 },
+    logBox: { x: 1012, y: 624, w: 256, h: 160 },
+  };
+}
+
+export function hit(rect, x, y) {
+  return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h;
+}

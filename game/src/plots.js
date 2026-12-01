@@ -1,120 +1,97 @@
-// The beds: soil, growth, pests and wilting. Pure state plus the
-// dawn step — nothing in here draws anything or touches the page.
+// Sunpatch Acres — one garden bed and what a day does to it.
+// A bed holds a crop, its growth, its moisture and any aphids. All of
+// the overnight rules live here: rain soaks, thirst drains, frost stalls,
+// aphids arrive.
 
-import {
-  CROPS, BED_TOTAL, MOISTURE_TO_GROW, DRY_DAYS_TO_WILT,
-  APHID_CHANCE, APHID_KILL_DAYS, FAVOURITE_GROWTH, FEED_GROWTH,
-} from './tuning.js';
+import { CROPS, ECONOMY } from './tuning.js';
+import { drainFactor, growthAllowed, isWet } from './weather.js';
 
-export function freshBed() {
-  return {
-    crop: null,        // key into CROPS once something is sown
-    growth: 0,         // watered days banked, against crop.growDays
-    moisture: 55,      // 0..100 soil water
-    dryStreak: 0,      // dawns in a row below the growth threshold
-    aphids: false,     // pests on this bed
-    aphidDays: 0,      // dawns the aphids have been feeding
-    fed: false,        // fertilised for this planting
-    dead: false,       // wilted or eaten: needs the shovel
-  };
+export function newBed(index) {
+  return { index, crop: null, growth: 0, moisture: ECONOMY.moistStart, aphids: false };
 }
 
-export function freshGarden() {
-  return Array.from({ length: BED_TOTAL }, freshBed);
-}
-
-// Growth stages, as fractions of the crop's full grow time.
-const STAGE_CUTS = [
-  [0.01, 'seed'],
-  [0.38, 'sprout'],
-  [0.75, 'growing'],
-  [1, 'ripening'],
-];
-
-export function growthStage(bed) {
-  if (!bed.crop) return 'empty';
-  if (bed.dead) return 'dead';
-  const ratio = bed.growth / CROPS[bed.crop].growDays;
-  for (const [cut, name] of STAGE_CUTS) {
-    if (ratio < cut) return name;
-  }
-  return 'mature';
+export function isEmpty(bed) {
+  return bed.crop === null;
 }
 
 export function isRipe(bed) {
-  return bed.crop !== null && !bed.dead && bed.growth >= CROPS[bed.crop].growDays;
+  if (!bed.crop) return false;
+  return bed.growth >= CROPS[bed.crop].days;
+}
+
+// Visual stage: empty, sprout, growing, or ripe.
+export function stageOf(bed) {
+  if (!bed.crop) return 'empty';
+  if (isRipe(bed)) return 'ripe';
+  if (bed.growth === 0) return 'sprout';
+  return 'growing';
 }
 
 export function sow(bed, cropId) {
   bed.crop = cropId;
   bed.growth = 0;
-  bed.dryStreak = 0;
   bed.aphids = false;
-  bed.aphidDays = 0;
-  bed.fed = false;
-  bed.dead = false;
+  if (bed.moisture < ECONOMY.moistStart) bed.moisture = ECONOMY.moistStart;
 }
 
-export function clear(bed) {
-  const keptMoisture = bed.moisture;
-  Object.assign(bed, freshBed(), { moisture: keptMoisture });
+export function soak(bed) {
+  bed.moisture = 100;
 }
 
-function clampWater(value) {
-  return Math.max(0, Math.min(100, Math.round(value)));
+export function pick(bed) {
+  const crop = bed.crop;
+  bed.crop = null;
+  bed.growth = 0;
+  bed.aphids = false;
+  bed.moisture = 30;
+  return crop;
 }
 
-// One dawn for every bed. `today` is the day's WEATHER entry.
-// Returns the notable events ({kind, crop}) for the field notes.
-export function runDawn(beds, today, seasonId, rng) {
-  const events = [];
-  for (const bed of beds) {
-    bed.moisture = clampWater(bed.moisture + today.soak);
-    if (!bed.crop || bed.dead) continue;
+export function clearAphids(bed) {
+  bed.aphids = false;
+}
 
-    const crop = CROPS[bed.crop];
-    bed.moisture = clampWater(bed.moisture - crop.thirst * 0.35);
+export function feedNow(bed) {
+  if (!bed.crop) return false;
+  const crop = CROPS[bed.crop];
+  bed.growth = Math.min(crop.days, bed.growth + 1);
+  bed.moisture = Math.min(100, bed.moisture + 15);
+  return true;
+}
 
-    if (bed.aphids) {
-      bed.aphidDays += 1;
-      if (bed.aphidDays >= APHID_KILL_DAYS) {
-        bed.dead = true;
-        events.push({ kind: 'eaten', crop: bed.crop });
-      }
-      continue; // a pestered crop cannot grow
-    }
-
-    if (bed.moisture >= MOISTURE_TO_GROW) {
-      let pace = 1;
-      if (crop.favSeason === seasonId) pace *= FAVOURITE_GROWTH;
-      if (bed.fed) pace *= FEED_GROWTH;
-      bed.growth = Math.min(crop.growDays, bed.growth + pace);
-      bed.dryStreak = 0;
-    } else {
-      bed.dryStreak += 1;
-      if (bed.dryStreak >= DRY_DAYS_TO_WILT) {
-        bed.dead = true;
-        events.push({ kind: 'wilted', crop: bed.crop });
-        continue;
-      }
-    }
-
-    if (today.id === 'storm' && bed.growth < 1 && rng.hits(0.3)) {
-      bed.dead = true;
-      events.push({ kind: 'storm', crop: bed.crop });
-      continue;
-    }
-    if (today.id === 'frost' && crop.favSeason === 'summer' && rng.hits(0.25)) {
-      bed.growth = Math.max(0, bed.growth - 1);
-      events.push({ kind: 'frostnip', crop: bed.crop });
-      continue;
-    }
-    // Aphids settle on a crop that has started to grow.
-    if (bed.growth > 0.5 && rng.hits(APHID_CHANCE)) {
-      bed.aphids = true;
-      bed.aphidDays = 0;
-      events.push({ kind: 'pest', crop: bed.crop });
-    }
+// One overnight step. Returns short event notes for the message log.
+export function stepDay(bed, weatherKind, rng) {
+  const notes = [];
+  if (!bed.crop) {
+    // Bare soil still drinks the rain.
+    if (isWet(weatherKind)) bed.moisture = 100;
+    return notes;
   }
-  return events;
+  const crop = CROPS[bed.crop];
+  if (isWet(weatherKind)) {
+    bed.moisture = 100;
+  }
+  if (weatherKind === 'storm') {
+    // A storm flattens the soil: moisture is washed down to damp.
+    bed.moisture = Math.min(bed.moisture, 60);
+    notes.push(`Storm soaked bed ${bed.index + 1}.`);
+  }
+  const dampEnough = bed.moisture >= ECONOMY.moistMinGrow;
+  if (bed.aphids) {
+    notes.push(`Aphids are eating the ${crop.name.toLowerCase()} in bed ${bed.index + 1}.`);
+  } else if (dampEnough && growthAllowed(weatherKind, bed.crop)) {
+    bed.growth = Math.min(crop.days, bed.growth + 1);
+  } else if (weatherKind === 'frost' && bed.crop !== 'frostberry') {
+    notes.push(`Frost held the ${crop.name.toLowerCase()} in bed ${bed.index + 1}.`);
+  } else if (!dampEnough) {
+    notes.push(`Bed ${bed.index + 1} is too dry to grow.`);
+  }
+  if (!isWet(weatherKind)) {
+    bed.moisture = Math.max(0, bed.moisture - crop.thirst * drainFactor(weatherKind));
+  }
+  if (!bed.aphids && !isRipe(bed) && rng.chance(ECONOMY.aphidChance)) {
+    bed.aphids = true;
+    notes.push(`Aphids found bed ${bed.index + 1}! Spray them (tool 4).`);
+  }
+  return notes;
 }

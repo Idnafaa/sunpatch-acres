@@ -1,62 +1,86 @@
-// The purse and the pantry: coins, seeds, the harvest basket and
-// the season contract. Plots grow things; this file sells them.
+// Sunpatch Acres — coins, seeds and the harvest basket.
+// The purse owns the money; the ledger owns the per-season harvest
+// contract. Prices pay a bonus when a crop is sold in its favourite season.
 
-import { CROPS, CROP_IDS, CONTRACTS, FAVOURITE_PRICE, OPENING_COINS, OPENING_SEEDS } from './tuning.js';
+import { CONTRACTS, CROPS, CROP_IDS, ECONOMY } from './tuning.js';
 
-export function freshPurse() {
+export function newPurse() {
   return {
-    coins: OPENING_COINS,
-    earnedAllTime: 0,    // lifetime coins earned: the score
-    seeds: { ...OPENING_SEEDS },
-    basket: Object.fromEntries(CROP_IDS.map((id) => [id, 0])),
-    pickedAllTime: 0,
-    contract: null,      // {crop, count, reward, done, paid}
+    coins: ECONOMY.startCoins,
+    seeds: { ...ECONOMY.startSeeds },
+    basket: { turnip: 0, tomato: 0, sunmelon: 0, pumpkin: 0, frostberry: 0 },
   };
 }
 
-export function openContract(purse, seasonIndex) {
-  const def = CONTRACTS[seasonIndex];
-  purse.contract = { ...def, done: 0, paid: false };
+export function seedCostOf(cropId) {
+  return CROPS[cropId].seedCost;
 }
 
-export function priceOf(cropId, seasonId) {
+// Sale price right now: base, plus the favourite-season bonus.
+export function salePrice(cropId, seasonId) {
   const crop = CROPS[cropId];
-  return crop.favSeason === seasonId
-    ? Math.round(crop.basePrice * FAVOURITE_PRICE)
-    : crop.basePrice;
+  return crop.base + (crop.fav === seasonId ? crop.bonus : 0);
 }
 
-export function basketTotal(purse, seasonId) {
-  return CROP_IDS.reduce((sum, id) => sum + purse.basket[id] * priceOf(id, seasonId), 0);
+export function canAfford(purse, cost) {
+  return purse.coins >= cost;
 }
 
-export function buyOneSeed(purse, cropId) {
+export function buySeed(purse, cropId) {
   const cost = CROPS[cropId].seedCost;
-  if (purse.coins < cost) return false;
+  if (!canAfford(purse, cost)) return false;
   purse.coins -= cost;
   purse.seeds[cropId] += 1;
   return true;
 }
 
-// A picked crop lands in the basket and ticks the season contract.
-export function logPick(purse, cropId) {
+export function stash(purse, cropId) {
   purse.basket[cropId] += 1;
-  purse.pickedAllTime += 1;
-  const c = purse.contract;
-  if (!c || c.paid || c.crop !== cropId || c.done >= c.count) return 'plain';
-  c.done += 1;
-  if (c.done < c.count) return 'contract-step';
-  c.paid = true;
-  purse.coins += c.reward;
-  purse.earnedAllTime += c.reward;
-  return 'contract-done';
 }
 
+export function basketTotal(purse) {
+  return CROP_IDS.reduce((sum, id) => sum + purse.basket[id], 0);
+}
+
+export function basketWorth(purse, seasonId) {
+  return CROP_IDS.reduce((sum, id) => sum + purse.basket[id] * salePrice(id, seasonId), 0);
+}
+
+// Sell everything in the basket at today's prices.
 export function sellAll(purse, seasonId) {
-  const value = basketTotal(purse, seasonId);
-  if (value <= 0) return 0;
-  purse.coins += value;
-  purse.earnedAllTime += value;
+  const gained = basketWorth(purse, seasonId);
+  if (gained === 0) return 0;
   for (const id of CROP_IDS) purse.basket[id] = 0;
-  return value;
+  purse.coins += gained;
+  return gained;
+}
+
+// --- Season harvest contract -------------------------------------------
+
+export function newLedger() {
+  const ledger = {};
+  for (const seasonId of Object.keys(CONTRACTS)) {
+    ledger[seasonId] = { have: 0, done: false, paid: false };
+  }
+  return ledger;
+}
+
+// Record one harvested crop. Returns the contract reward (0 usually,
+// the reward once when the season's target is first met).
+export function noteHarvest(ledger, seasonId, cropId) {
+  const contract = CONTRACTS[seasonId];
+  const entry = ledger[seasonId];
+  if (!contract || !entry || entry.done) return 0;
+  if (cropId !== contract.crop) return 0;
+  entry.have += 1;
+  if (entry.have >= contract.count) {
+    entry.done = true;
+    entry.paid = true;
+    return contract.reward;
+  }
+  return 0;
+}
+
+export function contractsMet(ledger) {
+  return Object.values(ledger).filter((entry) => entry.done).length;
 }

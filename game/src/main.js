@@ -1,290 +1,387 @@
-// Sunpatch Acres — entry point. Owns the game state and the day
-// cycle, wires controls and drawing together, and runs the frame
-// loop. Rules live in plots.js and purse.js; this file only decides
-// what a click or a keypress means for the garden.
+// Sunpatch Acres — entrypoint: state, actions, the day loop.
+// Boots from the canvas in index.html, owns the garden state, and hands
+// a read-only view to the renderer every frame.
 
-import { SEASONS, CROPS, POUR_AMOUNT, CAN_MAX, SPRAY_PRICE, FEED_PRICE } from './tuning.js';
-import { freshGarden, sow, clear, isRipe, runDawn } from './plots.js';
-import { freshPurse, openContract, buyOneSeed, logPick, sellAll } from './purse.js';
-import { rollWeek } from './weather.js';
+import { CONTRACTS, CROPS, ECONOMY, SCORE, SEASONS, TOOLS, hit, layout } from './tuning.js';
 import { makeRng } from './rng.js';
-import { makeRenderer, bedRect } from './draw.js';
-import { attachControls } from './controls.js';
-import { sfx } from './sound.js';
-import { applyShotScene } from './scenes.js';
+import { rollDay, rollWeek } from './weather.js';
+import { clearAphids, feedNow, isRipe, newBed, pick, soak, sow, stepDay } from './plots.js';
+import { basketTotal, buySeed, contractsMet, newLedger, newPurse, noteHarvest, salePrice, sellAll, stash } from './purse.js';
+import { makeBoard } from './sound.js';
+import { render } from './draw.js';
+import { wireInput } from './controls.js';
+import { setupScene } from './scenes.js';
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const L = layout();
+const board = makeBoard();
 
 const params = new URLSearchParams(location.search);
-const seed = Number(params.get('seed') ?? 20261201);
-const rng = makeRng(seed);
+const shotName = params.get('shot');
+const seedParam = params.get('seed');
+const rng = makeRng(seedParam ? parseInt(seedParam, 10) : (Math.random() * 2147483647) | 0);
 
-export const state = {
-  beds: freshGarden(),
-  purse: freshPurse(),
-  seasonIndex: 0,
-  dayInSeason: 0,
-  year: 1,
-  weatherWeek: [],
-  canCharges: CAN_MAX,
-  tool: 'water',
-  seedId: 'turnip',
-  notes: [],
-  overlay: null,
-  seasonHarvested: 0,
-  seasonEarnedAtStart: 0,
-};
-
-export const ui = {
-  hoverBed: -1,
-  gardenerBed: 7,
-  particles: [],
-  time: 0,
-  lastWaterAt: -9999,
-};
-
-export function note(line) {
-  state.notes.push(line);
-  if (state.notes.length > 24) state.notes.splice(0, state.notes.length - 24);
+function freshState() {
+  const beds = [];
+  for (let i = 0; i < ECONOMY.plots; i++) beds.push(newBed(i));
+  return {
+    seasonIdx: 0,
+    day: 1,
+    purse: newPurse(),
+    ledger: newLedger(),
+    can: ECONOMY.canMax,
+    beds,
+    forecast: rollWeek(rng, 'spring'),
+    tool: 'plant',
+    seed: 'turnip',
+    overlay: null,
+    overlayData: null,
+    log: ['Welcome to Sunpatch Acres — plant something!'],
+    hoverBed: -1,
+    gardener: { x: 330, y: 742, pose: 'idle' },
+    gardenerTarget: 330,
+    waterUntil: 0,
+    stats: { harvested: 0, earned: 0, seasonHarvested: 0, seasonEarned: 0 },
+    rng,
+    now: 0,
+  };
 }
 
-function sparkle(x, y, color, n = 10, spread = 60) {
-  for (let i = 0; i < n; i++) {
-    ui.particles.push({
-      x, y,
-      vx: rng.between(-spread, spread),
-      vy: rng.between(-90, -20),
-      life: 0, maxLife: rng.between(350, 700),
-      color, size: rng.between(2, 4.5),
-    });
+let state = freshState();
+
+function seasonId() {
+  return SEASONS[state.seasonIdx].id;
+}
+
+function say(msg) {
+  state.log.push(msg);
+  if (state.log.length > 40) state.log.splice(0, state.log.length - 40);
+}
+
+function deny(msg) {
+  say(msg);
+  board.error();
+}
+
+function bedCenter(index) {
+  const rect = L.beds[index];
+  return { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
+}
+
+function walkTo(index) {
+  const at = bedCenter(index);
+  state.gardenerTarget = at.x;
+}
+
+function applyTool(index) {
+  const bed = state.beds[index];
+  const tool = state.tool;
+  if (tool === 'plant') {
+    if (bed.crop) return deny(`Bed ${index + 1} is already planted.`);
+    if (state.purse.seeds[state.seed] <= 0) return deny(`No ${CROPS[state.seed].name.toLowerCase()} seeds left — press B to buy.`);
+    sow(bed, state.seed);
+    state.purse.seeds[state.seed] -= 1;
+    walkTo(index);
+    board.plant();
+    say(`Planted ${CROPS[state.seed].name.toLowerCase()} in bed ${index + 1}.`);
+    return;
+  }
+  if (tool === 'water') {
+    if (state.can <= 0) return deny('The can is empty — refill at the well (R).');
+    if (bed.moisture >= 100) return deny(`Bed ${index + 1} is already soaked.`);
+    soak(bed);
+    state.can -= 1;
+    walkTo(index);
+    state.gardener.pose = 'water';
+    state.waterUntil = performance.now() + 900;
+    board.water();
+    say(`Watered bed ${index + 1}. Moisture 100.`);
+    if (state.can <= 3) say('The can is getting low — refill at the well (R).');
+    return;
+  }
+  if (tool === 'harvest') {
+    if (!bed.crop) return deny(`Bed ${index + 1} is empty.`);
+    if (!isRipe(bed)) return deny(`Not ripe yet — ${bed.growth}/${CROPS[bed.crop].days} days grown.`);
+    const cropId = pick(bed);
+    stash(state.purse, cropId);
+    state.stats.harvested += 1;
+    state.stats.seasonHarvested += 1;
+    const reward = noteHarvest(state.ledger, seasonId(), cropId);
+    if (reward > 0) {
+      state.purse.coins += reward;
+      state.stats.seasonEarned += reward;
+      board.win();
+      say(`Contract done! +${reward}c reward.`);
+    }
+    walkTo(index);
+    board.harvest();
+    say(`Harvested a ${CROPS[cropId].name.toLowerCase()} into the basket.`);
+    return;
+  }
+  if (tool === 'spray') {
+    if (!bed.aphids) return deny(`No aphids on bed ${index + 1}.`);
+    if (state.purse.coins < ECONOMY.sprayCost) return deny('Not enough coins to spray.');
+    clearAphids(bed);
+    state.purse.coins -= ECONOMY.sprayCost;
+    board.spray();
+    say(`Sprayed the aphids off bed ${index + 1} (−${ECONOMY.sprayCost}c).`);
+    return;
+  }
+  if (tool === 'feed') {
+    if (!bed.crop) return deny(`Nothing to feed in bed ${index + 1}.`);
+    if (isRipe(bed)) return deny('Already ripe — feed something still growing.');
+    if (state.purse.coins < ECONOMY.feedCost) return deny('Not enough coins for fertiliser.');
+    feedNow(bed);
+    state.purse.coins -= ECONOMY.feedCost;
+    board.feed();
+    say(`Fed bed ${index + 1} — a growth spurt (−${ECONOMY.feedCost}c).`);
+    return;
+  }
+  // inspect
+  if (!bed.crop) {
+    say(`Bed ${index + 1}: bare soil, moisture ${bed.moisture}.`);
+  } else {
+    const crop = CROPS[bed.crop];
+    say(`Bed ${index + 1}: ${crop.name} ${bed.growth}/${crop.days}, moisture ${bed.moisture}${bed.aphids ? ', aphids!' : ''}.`);
   }
 }
 
-function bedMiddle(index) {
-  const r = bedRect(index);
-  return { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+function buySelectedSeed() {
+  const cropId = state.seed;
+  if (buySeed(state.purse, cropId)) {
+    board.coins();
+    say(`Bought a ${CROPS[cropId].name.toLowerCase()} seed for ${CROPS[cropId].seedCost}c.`);
+  } else {
+    deny(`Need ${CROPS[cropId].seedCost}c for a ${CROPS[cropId].name.toLowerCase()} seed.`);
+  }
 }
 
-function refuse(message) {
-  note(message);
-  sfx.error();
+function sellBasket() {
+  const count = basketTotal(state.purse);
+  if (count === 0) return deny('The basket is empty — harvest something first.');
+  const gained = sellAll(state.purse, seasonId());
+  state.stats.earned += gained;
+  state.stats.seasonEarned += gained;
+  board.coins();
+  say(`Sold ${count} crops for ${gained}c.`);
 }
 
-// ---------- player actions ----------
+function refillCan() {
+  if (state.can === ECONOMY.canMax) {
+    say('The can is already full.');
+    return;
+  }
+  state.can = ECONOMY.canMax;
+  board.water();
+  say('Can refilled at the well — 12 charges.');
+}
 
-export const actions = {
-  clickBed(index) {
-    const bed = state.beds[index];
-    ui.gardenerBed = index;
-    const c = bedMiddle(index);
-    if (state.tool === 'plant') {
-      if (bed.crop) return refuse('That bed is already planted.');
-      if (state.purse.seeds[state.seedId] <= 0) {
-        return refuse(`No ${CROPS[state.seedId].label} seeds left — buy more in the satchel.`);
-      }
-      state.purse.seeds[state.seedId] -= 1;
-      sow(bed, state.seedId);
-      sparkle(c.x, c.y + 20, '#8a6b45', 8, 40);
-      sfx.plant();
-      note(`Sowed ${CROPS[state.seedId].label}. Keep its soil moist!`);
-    } else if (state.tool === 'water') {
-      if (state.canCharges <= 0) return refuse('The can is empty — click the well to refill.');
-      state.canCharges -= 1;
-      bed.moisture = Math.min(100, bed.moisture + POUR_AMOUNT);
-      ui.lastWaterAt = ui.time;
-      sparkle(c.x, c.y - 10, '#6ec3ff', 12, 30);
-      sfx.water();
-      // A nudge before the can runs dry mid-round.
-      if (state.canCharges === 3) note('The can is nearly empty — refill it at the well soon.');
-    } else if (state.tool === 'harvest') {
-      if (!bed.crop) return refuse('Nothing grows in that bed.');
-      if (bed.dead) return refuse('That crop is lost. Clear it with the shovel.');
-      if (!isRipe(bed)) return refuse(`${CROPS[bed.crop].label} is not ripe yet.`);
-      const cropId = bed.crop;
-      const result = logPick(state.purse, cropId);
-      state.seasonHarvested += 1;
-      clear(bed);
-      sparkle(c.x, c.y, CROPS[cropId].fruit, 14, 70);
-      sfx.harvest();
-      if (result === 'contract-done') {
-        note(`Contract complete! +${state.purse.contract.reward}c bonus.`);
-        sfx.coin();
-      } else if (result === 'contract-step') {
-        note(`Picked a ${CROPS[cropId].label} — contract ${state.purse.contract.done}/${state.purse.contract.count}.`);
-      } else {
-        note(`Picked a ${CROPS[cropId].label} into the basket.`);
-      }
-    } else if (state.tool === 'spray') {
-      if (!bed.aphids) return refuse('No aphids on that bed.');
-      if (state.purse.coins < SPRAY_PRICE) return refuse('Spray costs 1 coin and the purse is empty.');
-      state.purse.coins -= SPRAY_PRICE;
-      bed.aphids = false;
-      bed.aphidDays = 0;
-      sparkle(c.x, c.y, '#b9e29a', 10, 40);
-      sfx.spray();
-      note('Aphids chased off. The crop can breathe again.');
-    } else if (state.tool === 'feed') {
-      if (!bed.crop || bed.dead) return refuse('Feed a living crop.');
-      if (bed.fed) return refuse('Already fed — it is growing faster.');
-      if (state.purse.coins < FEED_PRICE) return refuse('Fertiliser costs 3 coins.');
-      state.purse.coins -= FEED_PRICE;
-      bed.fed = true;
-      sparkle(c.x, c.y, '#ffe066', 10, 40);
-      sfx.plant();
-      note(`${CROPS[bed.crop].label} fed. It will grow 25% faster.`);
-    } else if (state.tool === 'shovel') {
-      if (!bed.crop) return refuse('That bed is already bare soil.');
-      const wasDead = bed.dead;
-      clear(bed);
-      sfx.thud();
-      note(wasDead ? 'Cleared the wilted crop. Fresh start.' : 'Bed cleared back to bare soil.');
+function showSeasonSummary() {
+  const season = SEASONS[state.seasonIdx];
+  const entry = state.ledger[season.id];
+  const contract = CONTRACTS[season.id];
+  const lastSeason = state.seasonIdx === SEASONS.length - 1;
+  state.overlay = 'summary';
+  state.overlayData = {
+    seasonName: season.name,
+    harvested: state.stats.seasonHarvested,
+    earned: state.stats.seasonEarned,
+    contractDone: entry.done,
+    reward: contract.reward,
+    nextSeason: lastSeason ? null : SEASONS[state.seasonIdx + 1].name,
+  };
+  state.stats.seasonHarvested = 0;
+  state.stats.seasonEarned = 0;
+}
+
+function showYearEnd() {
+  const met = contractsMet(state.ledger);
+  const stars = 1 + (met >= SCORE.contractsForStar ? 1 : 0) + (state.purse.coins >= SCORE.coinsForStar ? 1 : 0);
+  state.overlay = 'yearend';
+  state.overlayData = {
+    stars,
+    harvested: state.stats.harvested,
+    contractsMet: met,
+    coins: state.purse.coins,
+  };
+}
+
+function endDay() {
+  const weather = state.forecast[0];
+  let notes = 0;
+  for (const bed of state.beds) {
+    for (const note of stepDay(bed, weather, state.rng)) {
+      if (notes < 3) say(note);
+      notes += 1;
     }
-  },
+  }
+  state.forecast.shift();
+  state.forecast.push(rollDay(state.rng, seasonId()));
+  board.dayChime();
+  state.day += 1;
+  if (state.day > ECONOMY.daysPerSeason) {
+    state.day = 1;
+    showSeasonSummary();
+  } else {
+    say(`Day ${state.day} of ${SEASONS[state.seasonIdx].name}.`);
+  }
+}
 
-  clickWell() {
-    if (state.canCharges >= CAN_MAX) return note('The can is already full.');
-    state.canCharges = CAN_MAX;
-    sfx.water();
-    note('Watering can refilled at the well.');
-  },
-
-  buySeed(cropId) {
-    if (buyOneSeed(state.purse, cropId)) {
-      sfx.coin();
-      note(`Bought a ${CROPS[cropId].label} seed for ${CROPS[cropId].seedCost}c.`);
-    } else {
-      refuse(`Not enough coins for a ${CROPS[cropId].label} seed.`);
-    }
-  },
-
-  selectSeed(cropId) {
-    state.seedId = cropId;
-    state.tool = 'plant';
-  },
-
-  selectTool(toolId) {
-    state.tool = toolId;
-  },
-
-  sell() {
-    const value = sellAll(state.purse, SEASONS[state.seasonIndex].id);
-    if (value <= 0) return refuse('The basket is empty.');
-    sfx.coin();
-    note(`Sold the basket at the stall for ${value}c.`);
-  },
-
-  endDay() {
-    if (state.overlay) return;
-    sfx.dawn();
-    if (state.dayInSeason < 6) {
-      state.dayInSeason += 1;
-      runDawnForToday();
-    } else {
-      state.overlay = buildSeasonSummary();
-    }
-  },
-
-  overlayButton() {
-    const wasYearEnd = state.seasonIndex === 3;
-    state.seasonIndex = (state.seasonIndex + 1) % SEASONS.length;
-    if (wasYearEnd) state.year += 1;
-    state.dayInSeason = 0;
+function dismissOverlay() {
+  if (state.overlay === 'summary') {
+    const wasLast = state.overlayData.nextSeason === null;
     state.overlay = null;
-    startSeason();
-    runDawnForToday();
-  },
-};
-
-// ---------- the day cycle ----------
-
-function runDawnForToday() {
-  const season = SEASONS[state.seasonIndex];
-  const today = state.weatherWeek[state.dayInSeason];
-  const ripeBefore = new Set(
-    state.beds.map((b, i) => (isRipe(b) ? i : -1)).filter((i) => i >= 0),
-  );
-  const events = runDawn(state.beds, today, season.id, rng);
-  note(`— ${season.label} day ${state.dayInSeason + 1}: ${today.label}. ${today.note}`);
-  // Call out anything that ripened overnight, so the player never
-  // misses a glowing bed first thing in the morning.
-  state.beds.forEach((bed, i) => {
-    if (isRipe(bed) && !ripeBefore.has(i)) {
-      note(`A ${CROPS[bed.crop].label} ripened overnight — pick it while it glows!`);
+    state.overlayData = null;
+    if (wasLast) {
+      showYearEnd();
+    } else {
+      state.seasonIdx += 1;
+      state.forecast = rollWeek(state.rng, seasonId());
+      say(`${SEASONS[state.seasonIdx].name} begins — new contract on the board.`);
     }
+  } else if (state.overlay === 'yearend') {
+    state = freshState();
+    say('A new year in Sunpatch Acres — plant something!');
+  }
+}
+
+function onTap(x, y) {
+  board.unlock();
+  if (state.overlay) {
+    dismissOverlay();
+    return;
+  }
+  for (const tool of L.tools) {
+    if (hit(tool, x, y)) {
+      state.tool = tool.id;
+      board.click();
+      say(`Tool: ${tool.label}.`);
+      return;
+    }
+  }
+  for (const row of L.satchel) {
+    if (hit(row, x, y)) {
+      state.seed = row.id;
+      board.click();
+      say(`${CROPS[row.id].name} selected — ${CROPS[row.id].blurb}`);
+      return;
+    }
+  }
+  if (hit(L.sellBtn, x, y)) {
+    sellBasket();
+    return;
+  }
+  if (hit(L.wellBtn, x, y)) {
+    refillCan();
+    return;
+  }
+  if (hit(L.endDayBtn, x, y)) {
+    endDay();
+    return;
+  }
+  for (let i = 0; i < L.beds.length; i++) {
+    if (hit(L.beds[i], x, y)) {
+      applyTool(i);
+      return;
+    }
+  }
+}
+
+function onMove(x, y) {
+  state.hoverBed = -1;
+  if (x < 0) return;
+  for (let i = 0; i < L.beds.length; i++) {
+    if (hit(L.beds[i], x, y)) {
+      state.hoverBed = i;
+      return;
+    }
+  }
+}
+
+function onAction(action) {
+  board.unlock();
+  if (action.kind === 'tool') {
+    state.tool = action.id;
+    board.click();
+    return;
+  }
+  if (action.kind === 'cycle') {
+    const at = TOOLS.findIndex((t) => t.id === state.tool);
+    state.tool = TOOLS[(at + 1) % TOOLS.length].id;
+    board.click();
+    say(`Tool: ${TOOLS[(at + 1) % TOOLS.length].label}.`);
+    return;
+  }
+  if (action.kind === 'buy') {
+    buySelectedSeed();
+    return;
+  }
+  if (action.kind === 'sell') {
+    sellBasket();
+    return;
+  }
+  if (action.kind === 'refill') {
+    refillCan();
+    return;
+  }
+  if (action.kind === 'mute') {
+    const nowMuted = board.toggleMute();
+    say(nowMuted ? 'Sound off.' : 'Sound on.');
+    return;
+  }
+  if (action.kind === 'dismiss') {
+    if (state.overlay) dismissOverlay();
+    return;
+  }
+  // 'end': Space — dismisses an overlay, otherwise ends the day.
+  if (state.overlay) dismissOverlay();
+  else endDay();
+}
+
+wireInput(canvas, { onTap, onMove, onAction });
+
+if (shotName) {
+  setupScene(state, shotName, seedParam ? parseInt(seedParam, 10) : 1);
+  state.gardenerTarget = state.gardener.x;
+}
+
+function frame(now) {
+  state.now = now;
+  const g = state.gardener;
+  g.x += (state.gardenerTarget - g.x) * 0.08;
+  if (g.pose === 'water' && now > state.waterUntil) g.pose = 'idle';
+  render(ctx, {
+    layout: L,
+    seasonIdx: state.seasonIdx,
+    day: state.day,
+    purse: state.purse,
+    can: state.can,
+    beds: state.beds,
+    forecast: state.forecast,
+    ledger: state.ledger,
+    overlay: state.overlay,
+    overlayData: state.overlayData,
+    log: state.log,
+    hoverBed: state.hoverBed,
+    tool: state.tool,
+    seed: state.seed,
+    gardener: state.gardener,
+    stats: state.stats,
+    now,
   });
-  for (const ev of events) {
-    const name = CROPS[ev.crop].label;
-    if (ev.kind === 'wilted') note(`A ${name} wilted from thirst.`);
-    if (ev.kind === 'eaten') note(`Aphids finished off a ${name}!`);
-    if (ev.kind === 'storm') note(`The storm flattened a young ${name}.`);
-    if (ev.kind === 'frostnip') note(`Frost nipped a ${name} back a day.`);
-    if (ev.kind === 'pest') note(`Aphids moved onto a ${name} — spray it soon!`);
-  }
-}
-
-function startSeason() {
-  state.weatherWeek = rollWeek(rng, state.seasonIndex);
-  openContract(state.purse, state.seasonIndex);
-  state.seasonHarvested = 0;
-  state.seasonEarnedAtStart = state.purse.earnedAllTime;
-  const season = SEASONS[state.seasonIndex];
-  const c = state.purse.contract;
-  note(`${season.label} is here! Contract: harvest ${c.count} × ${CROPS[c.crop].label} for ${c.reward}c.`);
-}
-
-function buildSeasonSummary() {
-  const season = SEASONS[state.seasonIndex];
-  const earned = state.purse.earnedAllTime - state.seasonEarnedAtStart;
-  const c = state.purse.contract;
-  const lines = [
-    `Harvested this season: ${state.seasonHarvested} crops`,
-    `Coins earned: ${earned}c   ·   Purse: ${state.purse.coins}c`,
-    c.paid ? `Contract: complete (+${c.reward}c)` : `Contract: ${c.done}/${c.count} — no bonus this time`,
-    `Lifetime score: ${state.purse.earnedAllTime}`,
-  ];
-  if (state.seasonIndex === 3) {
-    const stars = state.purse.earnedAllTime >= 400 ? '★★★' : state.purse.earnedAllTime >= 220 ? '★★' : '★';
-    return {
-      title: `Year ${state.year} Complete! ${stars}`,
-      lines: [...lines, 'The garden rests under frost…', '…and wakes ready for spring.'],
-      button: `Start Year ${state.year + 1}`,
-    };
-  }
-  const next = SEASONS[state.seasonIndex + 1];
-  return { title: `${season.label} Wraps Up`, lines, button: `Begin ${next.label}` };
-}
-
-// ---------- boot and frame loop ----------
-
-function boot() {
-  const canvas = document.getElementById('game');
-  const renderer = makeRenderer(canvas);
-  startSeason();
-  note('Welcome to Sunpatch Acres! Sow seeds, keep beds');
-  note('watered, and pick crops when they glow gold.');
-
-  const shot = params.get('shot');
-  if (shot) applyShotScene(state, ui, shot);
-
-  attachControls(canvas, renderer, state, actions, ui);
-
-  let last = performance.now();
-  function frame(now) {
-    const dt = Math.min(50, now - last);
-    last = now;
-    ui.time = now;
-    for (const p of ui.particles) {
-      p.life += dt;
-      p.x += (p.vx * dt) / 1000;
-      p.y += (p.vy * dt) / 1000;
-      p.vy += (300 * dt) / 1000;
-    }
-    ui.particles = ui.particles.filter((p) => p.life < p.maxLife);
-    renderer.draw(state, ui);
-    requestAnimationFrame(frame);
-  }
   requestAnimationFrame(frame);
-
-  // A handle for local play-testing and screenshot tooling.
-  window.__sunpatch = { state, ui, actions };
 }
 
-boot();
+requestAnimationFrame(frame);
+
+// Small read-only handle for automated play-testing.
+window.__sunpatch = {
+  version: 'fresh-2',
+  get state() {
+    return state;
+  },
+  layout: L,
+  bedCenter,
+  salePrice,
+};
